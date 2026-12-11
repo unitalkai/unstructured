@@ -478,6 +478,84 @@ def test_chunking_also_applies_without_enrichment(monkeypatch, no_network):
     assert chunks[0].metadata.orig_elements is not None
 
 
+def _on_page(element, page_number):
+    element.metadata.page_number = page_number
+    return element
+
+
+def test_by_page_chunks_each_page_separately_with_the_basic_chunker(monkeypatch, no_network):
+    import unstructured.partition.litellm as module
+
+    elements = [
+        Title("Untitled preamble"),  # -- no page number yet: joins the first page's group --
+        _on_page(Title("Page one"), 1),
+        _on_page(Text("a " * 50), 1),
+        Text("loose footer"),  # -- no page number: stays with page 1 --
+        _on_page(Text("b " * 30), 2),
+        _on_page(Text("c " * 30), 2),
+        _on_page(Text("d " * 30), 3),
+        _on_page(Text("e " * 30), 2),  # -- back to page 2: new group, order preserved --
+    ]
+    monkeypatch.setattr(module, "detect_filetype", Mock(return_value=FileType.PDF))
+    local_partition = Mock(return_value=elements)
+    monkeypatch.setattr(module, "partition", local_partition)
+
+    chunks = partition_via_litellm(
+        filename="document.pdf",
+        api_key="key",
+        model_name="vision",
+        strategy="fast",
+        chunking_strategy="by_page",
+        max_characters=400,
+        combine_text_under_n_chars=10,  # -- by_title-only option: ignored, as for basic --
+        include_orig_elements=True,
+    )
+
+    assert "chunking_strategy" not in local_partition.call_args.kwargs
+    assert "max_characters" not in local_partition.call_args.kwargs
+    assert all(len(c.text) <= 400 for c in chunks)
+    pages = [{o.metadata.page_number for o in c.metadata.orig_elements} - {None} for c in chunks]
+    assert all(len(p) == 1 for p in pages)
+    assert [p.pop() for p in pages] == [1, 2, 3, 2]
+    assert chunks[0].text.startswith("Untitled preamble")
+    assert chunks[0].text.endswith("loose footer")
+    # -- 60 + 60 characters on page 2 would fit with the page-3 text, but never cross pages --
+    assert [len(c.metadata.orig_elements) for c in chunks] == [4, 2, 1, 1]
+
+
+def test_by_page_without_page_numbers_chunks_as_one_group(monkeypatch, no_network):
+    import unstructured.partition.litellm as module
+
+    monkeypatch.setattr(module, "detect_filetype", Mock(return_value=FileType.TXT))
+    monkeypatch.setattr(module, "partition", Mock(return_value=[Text("one"), Text("two")]))
+
+    chunks = partition_via_litellm(
+        filename="file.txt",
+        api_key="key",
+        model_name="vision",
+        chunking_strategy="by_page",
+        max_characters=800,
+    )
+
+    assert [c.text for c in chunks] == ["one\n\ntwo"]
+
+
+def test_by_page_validates_basic_options_before_partitioning(monkeypatch):
+    import unstructured.partition.litellm as module
+
+    local_partition = Mock()
+    monkeypatch.setattr(module, "partition", local_partition)
+    with pytest.raises(ValueError, match="max_characters"):
+        partition_via_litellm(
+            filename="document.pdf",
+            api_key="key",
+            model_name="vision",
+            chunking_strategy="by_page",
+            max_characters=0,
+        )
+    local_partition.assert_not_called()
+
+
 def test_chunking_kwargs_without_strategy_are_dropped(monkeypatch):
     import unstructured.partition.litellm as module
 

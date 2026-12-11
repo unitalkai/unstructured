@@ -6,7 +6,7 @@ import copy
 import inspect
 import json
 import re
-from typing import IO, Any
+from typing import IO, Any, Iterable
 
 import nh3
 from bs4 import BeautifulSoup
@@ -63,6 +63,9 @@ _CHUNKING_KWARGS = frozenset(
     for name in inspect.signature(chunker).parameters
     if name != "elements"
 )
+# -- extra chunking strategy handled here: elements are grouped by page, then each page is chunked
+# -- with the basic chunker, so a chunk never spans pages.
+_BY_PAGE = "by_page"
 
 
 def partition_via_litellm(
@@ -101,10 +104,13 @@ def partition_via_litellm(
     requests, not for local partitioning. Errors are surfaced to the caller; enrichment never
     silently falls back to a different provider or strategy.
 
-    When ``chunking_strategy`` is given (``"basic"`` or ``"by_title"``), the final elements are
-    chunked once, after enrichment, with the standard chunking keyword arguments
+    When ``chunking_strategy`` is given (``"basic"``, ``"by_title"`` or ``"by_page"``), the final
+    elements are chunked once, after enrichment, with the standard chunking keyword arguments
     (``max_characters``, ``new_after_n_chars``, ``overlap``, ``overlap_all``,
     ``combine_text_under_n_chars``, ``multipage_sections``, ``include_orig_elements``, etc.).
+    ``"by_page"`` groups consecutive elements by ``metadata.page_number`` (an element without a
+    page number stays in the current group) and chunks each group with the basic chunker, so no
+    chunk spans two pages; options only ``"by_title"`` understands are ignored, as for ``"basic"``.
     The strategy name and chunking options are validated before partitioning. Chunking keyword
     arguments are never passed to ``partition()`` and are ignored without a ``chunking_strategy``.
     """
@@ -134,7 +140,9 @@ def partition_via_litellm(
     if chunking_strategy is not None:
         # -- dry run on no elements: rejects an unknown strategy or invalid options before any
         # -- partitioning work or gateway spend.
-        chunk([], chunking_strategy, **chunking_kwargs)
+        chunk(
+            [], "basic" if chunking_strategy == _BY_PAGE else chunking_strategy, **chunking_kwargs
+        )
 
     config = LiteLLMConfig(api_key=api_key, base_url=base_url, timeout=timeout)
     file_type = detect_filetype(
@@ -171,7 +179,32 @@ def partition_via_litellm(
 
     if chunking_strategy is None:
         return elements
+    if chunking_strategy == _BY_PAGE:
+        return [
+            chunked
+            for group in _page_groups(elements)
+            for chunked in chunk(group, "basic", **chunking_kwargs)
+        ]
     return chunk(elements, chunking_strategy, **chunking_kwargs)
+
+
+def _page_groups(elements: Iterable[Element]) -> list[list[Element]]:
+    """Split `elements` into runs of consecutive elements on the same page, preserving order.
+
+    An element without a page number joins the current run; a run that has no page number yet
+    takes the page number of the first numbered element that joins it.
+    """
+    groups: list[list[Element]] = []
+    current_page: int | None = None
+    for element in elements:
+        page = element.metadata.page_number
+        if groups and (page is None or current_page is None or page == current_page):
+            groups[-1].append(element)
+        else:
+            groups.append([element])
+        if page is not None:
+            current_page = page
+    return groups
 
 
 def _enrich(
