@@ -25,7 +25,6 @@ from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any, Callable
-from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
@@ -50,48 +49,12 @@ LOG = logging.getLogger("unitalk-api")
 # ================================================================================================
 
 
-def _env_number(name: str, default: float, minimum: float, cast: Callable = int) -> Any:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return cast(default)
-    try:
-        value = cast(raw)
-    except ValueError:
-        raise SystemExit(f"{name} must be a number, got {raw!r}.") from None
-    if value < minimum:
-        raise SystemExit(f"{name} must be at least {minimum}, got {raw!r}.")
-    return value
-
-
-def _env_flag(name: str, default: bool) -> bool:
-    raw = os.environ.get(name, "").strip().lower()
-    if not raw:
-        return default
-    if raw in ("1", "true", "yes", "on"):
-        return True
-    if raw in ("0", "false", "no", "off"):
-        return False
-    raise SystemExit(f"{name} must be true or false, got {raw!r}.")
-
-
-def _gateway_from_env() -> str:
-    gateway = os.environ.get("UNITALK_GATEWAY_URL", "").strip() or "https://llmgateway.unitalk.ai"
-    url = urlsplit(gateway)
-    if (
-        url.scheme not in ("http", "https")
-        or not url.hostname
-        or url.username
-        or url.password
-        or url.query
-        or url.fragment
-    ):
-        raise SystemExit("UNITALK_GATEWAY_URL must be an HTTP(S) URL without credentials or query.")
-    return gateway.rstrip("/")
-
-
 @dataclass(frozen=True)
 class Settings:
-    """Tuning knobs; each has an environment variable, documented in `unitalk-api.md`."""
+    """Tuning values, fixed in code (no environment variables); documented in `unitalk-api.md`.
+
+    Change a value here and redeploy to retune. Tests pass their own `Settings` to `create_app`.
+    """
 
     gateway: str = "https://llmgateway.unitalk.ai"
     max_concurrent_jobs: int = 2
@@ -105,37 +68,12 @@ class Settings:
     job_timeout: float = 540.0
     job_kill_grace: float = 10.0
     retry_after: int = 10
-    busy_status: int = 429
+    # -- 503, not 429: the Unstructured SDKs retry 502/503/504 with backoff but not 429, and a
+    # -- single failed page request fails a whole split PDF.
+    busy_status: int = 503
     prewarm: bool = True
     preload: bool = True
     start_method: str = "forkserver"
-
-    @classmethod
-    def from_env(cls) -> Settings:
-        busy_status = _env_number("BUSY_STATUS_CODE", 429, 0)
-        if busy_status not in (429, 503):
-            raise SystemExit("BUSY_STATUS_CODE must be 429 or 503.")
-        start_method = os.environ.get("WORKER_START_METHOD", "").strip() or "forkserver"
-        if start_method not in multiprocessing.get_all_start_methods() or start_method == "fork":
-            raise SystemExit("WORKER_START_METHOD must be forkserver or spawn.")
-        return cls(
-            gateway=_gateway_from_env(),
-            max_concurrent_jobs=_env_number("MAX_CONCURRENT_JOBS", 2, 1),
-            max_jobs_per_key=_env_number("MAX_JOBS_PER_KEY", 1, 1),
-            queue_timeout=_env_number("QUEUE_TIMEOUT_SECONDS", 30, 0, float),
-            max_pending_requests=_env_number("MAX_PENDING_REQUESTS", 32, 1),
-            max_upload=int(_env_number("MAX_UPLOAD_MB", 200, 0.001, float) * MIB),
-            key_cache_seconds=_env_number("KEY_CACHE_SECONDS", 60, 0, float),
-            key_cache_size=_env_number("KEY_CACHE_SIZE", 1024, 1),
-            worker_max_tasks=_env_number("WORKER_MAX_TASKS", 50, 0),
-            job_timeout=_env_number("JOB_TIMEOUT_SECONDS", 540, 1, float),
-            job_kill_grace=_env_number("JOB_KILL_GRACE_SECONDS", 10, 0, float),
-            retry_after=_env_number("RETRY_AFTER_SECONDS", 10, 1),
-            busy_status=busy_status,
-            prewarm=_env_flag("WORKER_PREWARM", True),
-            preload=_env_flag("WORKER_PRELOAD", True),
-            start_method=start_method,
-        )
 
 
 # ================================================================================================
@@ -802,7 +740,7 @@ def create_app(
     settings: Settings | None = None, executor_factory: Callable[[], Executor] | None = None
 ) -> web.Application:
     """Build the application. `executor_factory` replaces the process pool (used by tests)."""
-    settings = settings or Settings.from_env()
+    settings = settings or Settings()
     app = web.Application(client_max_size=settings.max_upload + MULTIPART_OVERHEAD)
     app[SETTINGS] = settings
     app[KEYS] = KeyCache(settings.gateway, settings.key_cache_seconds, settings.key_cache_size)

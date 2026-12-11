@@ -16,7 +16,7 @@ whitespace are rejected with 401.
 
 The gateway's authenticated `/v1/models` endpoint must accept the key before the
 upload is read. Validation failures and gateway outages fail closed (401/503).
-Successful validations are cached in memory for `KEY_CACHE_SECONDS`, keyed by
+Successful validations are cached in memory for `key_cache_seconds`, keyed by
 the SHA-256 digest of the key (the raw key is never stored); failures are not
 cached, and concurrent validations of the same key share one gateway request. A
 model-list response validates gateway authentication, not the key's remaining
@@ -57,32 +57,32 @@ unset. Chunking options are checked before any work is done.
 
 A request is authenticated and its upload is streamed to a private temporary
 file (deleted afterwards in all cases) before it waits for a job slot, so a slow
-upload never holds a slot. It then waits up to `QUEUE_TIMEOUT_SECONDS` for one of
-`MAX_CONCURRENT_JOBS` slots; otherwise it gets `BUSY_STATUS_CODE` (429) with
-`Retry-After`. One key runs at most `MAX_JOBS_PER_KEY` jobs at once, and a freed
+upload never holds a slot. It then waits up to `queue_timeout` for one of
+`max_concurrent_jobs` slots; otherwise it gets 503 with
+`Retry-After`. One key runs at most `max_jobs_per_key` jobs at once, and a freed
 slot goes to the waiting request whose key has the fewest running jobs, so a key
 that splits a 600-page PDF into many requests cannot keep other keys waiting
-behind it. At most `MAX_PENDING_REQUESTS` requests may be uploading, queued or
+behind it. At most `max_pending_requests` requests may be uploading, queued or
 running; more are refused at once with the busy status.
 
 Jobs run in a process pool (`forkserver`; one process per slot). The forkserver
 imports and warms the partitioning stack once (no hi_res model is loaded there),
 so new and recycled workers start warm and share those pages. Each worker is
-replaced after `WORKER_MAX_TASKS` jobs to release memory. A job is stopped after
-`JOB_TIMEOUT_SECONDS` (504); if a worker does not stop within
-`JOB_KILL_GRACE_SECONDS` more (stuck in native code), the pool is killed and
+replaced after `worker_max_tasks` jobs to release memory. A job is stopped after
+`job_timeout` (504); if a worker does not stop within
+`job_kill_grace` more (stuck in native code), the pool is killed and
 recreated, and jobs running in its other workers fail with 500. A crashed
 worker (e.g. killed by the OOM killer) gives 500 and the pool is recreated.
 
 Response headers: `X-Request-Id`, `X-Queue-Wait-Ms`, `X-Processing-Ms`, and
 `Cache-Control: no-store`. Statuses: 400 bad request or unreadable document, 401
-key, 413 upload too large, 415 not multipart, 429/503 busy, 500 processing
+key, 413 upload too large, 415 not multipart, 503 busy (with `Retry-After`), 500 processing
 failure, 502 vision gateway failure during enrichment, 503 key validation
 unavailable, 504 job timeout.
 
 The Unstructured SDKs do not retry 429 (they retry 502/503/504; the TypeScript
-SDK's split-PDF requests retry 502/503/504 up to 3 times). With
-`BUSY_STATUS_CODE=503` busy responses are retried by the SDKs with backoff.
+SDK's split-PDF requests retry 502/503/504 up to 3 times). Busy responses are
+therefore 503 with `Retry-After`, so the SDKs back off and retry.
 
 ## Logging and health
 
@@ -96,33 +96,38 @@ exception messages are never logged.
 (`in_flight`), `queued` and `pending` counts, worker pool restarts, and the
 limits. It contains no secrets.
 
-## Configuration
+## Settings
 
-| Variable | Default | Meaning |
+All tuning values are fixed in code, in the `Settings` class at the top of
+`unitalk-api.py`; there are no environment variables to set. To retune, change
+the value there and redeploy. The only environment variable is the bind address.
+
+| Setting | Value | Meaning |
 |---|---|---|
-| `UNITALK_API_HOST` | `127.0.0.1` | bind address (port 8000) |
-| `UNITALK_GATEWAY_URL` | `https://llmgateway.unitalk.ai` | gateway for key validation, vision and embeddings (`/v1` is appended) |
-| `MAX_CONCURRENT_JOBS` | `2` | job slots = worker processes |
-| `MAX_JOBS_PER_KEY` | `1` | running jobs per key |
-| `QUEUE_TIMEOUT_SECONDS` | `30` | wait for a slot before the busy status |
-| `MAX_PENDING_REQUESTS` | `32` | uploading + queued + running requests |
-| `MAX_UPLOAD_MB` | `200` | upload limit in MiB |
-| `KEY_CACHE_SECONDS` | `60` | cache successful key validations; `0` disables |
-| `KEY_CACHE_SIZE` | `1024` | cached keys |
-| `WORKER_MAX_TASKS` | `50` | jobs per worker before it is replaced; `0` never |
-| `JOB_TIMEOUT_SECONDS` | `540` | per-job limit (504) |
-| `JOB_KILL_GRACE_SECONDS` | `10` | extra wait before killing a stuck worker |
-| `RETRY_AFTER_SECONDS` | `10` | `Retry-After` on busy responses |
-| `BUSY_STATUS_CODE` | `429` | `429` or `503` |
-| `WORKER_PREWARM` | `true` | import the partitioning stack in each new worker and start the workers at start-up |
-| `WORKER_PRELOAD` | `true` | warm the stack once in the forkserver; set `false` if forking after the import causes problems |
-| `WORKER_START_METHOD` | `forkserver` | `forkserver` or `spawn` (never `fork`) |
-| `TMPDIR` | system default | where uploads are stored while processed |
+| `UNITALK_API_HOST` (env) | `127.0.0.1` | bind address (port 8000); the container sets `0.0.0.0` |
+| `gateway` | `https://llmgateway.unitalk.ai` | gateway for key validation, vision and embeddings (`/v1` is appended) |
+| `max_concurrent_jobs` | `2` | job slots = worker processes |
+| `max_jobs_per_key` | `1` | running jobs per key |
+| `queue_timeout` | `30` s | wait for a slot before the busy status |
+| `max_pending_requests` | `32` | uploading + queued + running requests |
+| `max_upload` | `200` MiB | upload limit (nginx allows `201m`) |
+| `key_cache_seconds` | `60` | cache successful key validations |
+| `key_cache_size` | `1024` | cached keys |
+| `worker_max_tasks` | `50` | jobs per worker before it is replaced |
+| `job_timeout` | `540` s | per-job limit (504) |
+| `job_kill_grace` | `10` s | extra wait before killing a stuck worker |
+| `retry_after` | `10` s | `Retry-After` on busy responses |
+| `busy_status` | `503` | busy status; the SDKs retry 503 but not 429 |
+| `prewarm` | `true` | import the partitioning stack in each new worker and start the workers at start-up |
+| `preload` | `true` | warm the stack once in the forkserver; set `False` if forking after the import causes problems |
+| `start_method` | `forkserver` | `forkserver` or `spawn` (never `fork`) |
 
-Keep `QUEUE_TIMEOUT_SECONDS + JOB_TIMEOUT_SECONDS + JOB_KILL_GRACE_SECONDS`
-below nginx's `proxy_read_timeout` (600 s), so clients get the server's answer
-rather than an nginx 504. Worst-case temporary disk use is about
-`MAX_PENDING_REQUESTS x MAX_UPLOAD_MB`.
+Temporary uploads go to the system temp directory (`TMPDIR` if set).
+
+Keep `queue_timeout + job_timeout + job_kill_grace` below nginx's
+`proxy_read_timeout` (600 s), so clients get the server's answer rather than an
+nginx 504. Worst-case temporary disk use is about
+`max_pending_requests x max_upload` (about 6.4 GB).
 
 ### Starting values for the VM
 
@@ -134,13 +139,13 @@ uses several threads; one job per key, so with one key per project both projects
 always find a free slot; 30 s of queueing plus a 540 s job limit fits nginx's
 600 s. Light formats cost about 110 MB of unshared memory per worker (measured
 locally), so they are never the limit. Measure before changing: raise
-`MAX_CONCURRENT_JOBS` to 3 only if peak memory per hi_res worker stays below
-about 3 GB and CPU is not saturated with 2; consider `OMP_NUM_THREADS` of 1-2
-per worker if CPU is oversubscribed.
+`max_concurrent_jobs` to 3 only if peak memory per hi_res worker stays below
+about 3 GB and CPU is not saturated with 2; consider limiting each worker to 1-2
+inference threads if CPU is oversubscribed.
 
 To scale, add capacity horizontally: more VMs (or containers on a larger VM),
 each sized like this one, behind an nginx `upstream` with `least_conn`. Limits,
-queues and the key cache are per container, so `MAX_JOBS_PER_KEY` applies per
+queues and the key cache are per container, so `max_jobs_per_key` applies per
 container. More workers in one container only help while each has about one
 CPU and enough memory.
 

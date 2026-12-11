@@ -549,7 +549,7 @@ class TestConcurrency(ServerTestCase):
         started = time.monotonic()
         response = await self.post(form())
         assert time.monotonic() - started >= 0.3
-        assert response.status == 429
+        assert response.status == 503
         assert response.headers["Retry-After"] == "10"
         self.gate.set()
         assert [r.status for r in await asyncio.gather(*running)] == [200, 200]
@@ -581,7 +581,7 @@ class TestConcurrency(ServerTestCase):
         first = asyncio.ensure_future(self.post(form()))
         await self.wait_started(1)
         response = await self.post(form())  # -- same key: over its limit, waits, then busy --
-        assert response.status == 429
+        assert response.status == 503
         other = asyncio.ensure_future(self.post(form(), headers={"unstructured-api-key": "b"}))
         await self.wait_started(1)  # -- another key gets the free slot at once --
         self.gate.set()
@@ -595,13 +595,13 @@ class TestConcurrency(ServerTestCase):
         started = time.monotonic()
         response = await self.post(form())
         assert time.monotonic() - started < 0.3
-        assert response.status == 429
+        assert response.status == 503
         assert "Retry-After" in response.headers
         self.gate.set()
         await asyncio.gather(*running)
 
-    async def test_busy_status_can_be_503_for_sdk_retries(self):
-        await self.start(dataclasses.replace(self.settings, max_concurrent_jobs=1, busy_status=503))
+    async def test_busy_status_is_503_so_sdks_retry(self):
+        await self.start(dataclasses.replace(self.settings, max_concurrent_jobs=1))
         self.process.side_effect = self.blocking_factory()
         first = asyncio.ensure_future(self.post(form()))
         await self.wait_started(1)
@@ -794,50 +794,35 @@ class TestWorker(unittest.TestCase):
 
 
 class TestSettings(unittest.TestCase):
-    def test_defaults(self):
-        with patch.dict(os.environ, {}, clear=True):
-            loaded = api.Settings.from_env()
-        assert loaded == api.Settings()
-        assert loaded.max_upload == 200 * 1024 * 1024
-        assert loaded.gateway == "https://llmgateway.unitalk.ai"
+    def test_values_are_fixed_in_code(self):
+        settings = api.Settings()
+        assert settings.gateway == "https://llmgateway.unitalk.ai"
+        assert (settings.max_concurrent_jobs, settings.max_jobs_per_key) == (2, 1)
+        assert (settings.queue_timeout, settings.max_pending_requests) == (30.0, 32)
+        assert settings.max_upload == 200 * 1024 * 1024
+        assert (settings.key_cache_seconds, settings.key_cache_size) == (60.0, 1024)
+        assert (settings.worker_max_tasks, settings.job_timeout) == (50, 540.0)
+        assert (settings.job_kill_grace, settings.retry_after) == (10.0, 10)
+        assert settings.busy_status == 503
+        assert (settings.prewarm, settings.preload, settings.start_method) == (
+            True,
+            True,
+            "forkserver",
+        )
 
-    def test_environment_overrides(self):
+    def test_environment_variables_are_ignored(self):
         env = {
-            "UNITALK_GATEWAY_URL": "http://127.0.0.1:4000/",
-            "MAX_CONCURRENT_JOBS": "3",
-            "MAX_JOBS_PER_KEY": "2",
-            "QUEUE_TIMEOUT_SECONDS": "5",
+            "BUSY_STATUS_CODE": "429",
+            "MAX_CONCURRENT_JOBS": "9",
             "MAX_UPLOAD_MB": "1",
-            "KEY_CACHE_SECONDS": "0",
-            "WORKER_MAX_TASKS": "10",
-            "JOB_TIMEOUT_SECONDS": "60",
-            "BUSY_STATUS_CODE": "503",
-            "WORKER_PREWARM": "false",
-            "WORKER_PRELOAD": "false",
-            "WORKER_START_METHOD": "spawn",
+            "UNITALK_GATEWAY_URL": "http://127.0.0.1:4000",
         }
-        with patch.dict(os.environ, env, clear=True):
-            loaded = api.Settings.from_env()
-        assert loaded.gateway == "http://127.0.0.1:4000"
-        assert (loaded.max_concurrent_jobs, loaded.max_jobs_per_key) == (3, 2)
-        assert (loaded.queue_timeout, loaded.max_upload) == (5.0, 1024 * 1024)
-        assert (loaded.key_cache_seconds, loaded.worker_max_tasks) == (0.0, 10)
-        assert (loaded.job_timeout, loaded.busy_status) == (60.0, 503)
-        assert (loaded.prewarm, loaded.preload, loaded.start_method) == (False, False, "spawn")
-
-    def test_invalid_values_stop_start_up(self):
-        for env in (
-            {"MAX_CONCURRENT_JOBS": "0"},
-            {"MAX_CONCURRENT_JOBS": "two"},
-            {"BUSY_STATUS_CODE": "500"},
-            {"WORKER_START_METHOD": "fork"},
-            {"WORKER_PREWARM": "perhaps"},
-            {"UNITALK_GATEWAY_URL": "ftp://gateway"},
-            {"UNITALK_GATEWAY_URL": "https://user:pw@gateway"},
-        ):
-            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
-                with pytest.raises(SystemExit):
-                    api.Settings.from_env()
+        with patch.dict(os.environ, env):
+            settings = api.Settings()
+        assert (settings.busy_status, settings.max_concurrent_jobs) == (503, 2)
+        assert settings.max_upload == 200 * 1024 * 1024
+        assert settings.gateway == "https://llmgateway.unitalk.ai"
+        assert not hasattr(api.Settings, "from_env")
 
 
 class TestGatewayValidation(unittest.IsolatedAsyncioTestCase):
