@@ -154,7 +154,7 @@ vector = encoder.embed_query("Example query")
 ```
 
 For PDFs and images, optionally enrich locally detected image and table regions with a
-vision-capable gateway model:
+vision-capable gateway model, then chunk the enriched elements:
 
 ```python
 from unstructured.partition.litellm import partition_via_litellm
@@ -163,18 +163,34 @@ elements = partition_via_litellm(
     filename="document.pdf",
     api_key=key,
     model_name="your-vision-model",
+    strategy="hi_res",  # default; "auto" also enriches, "fast"/"ocr_only" do not
+    chunking_strategy="by_title",
+    max_characters=800,
+    include_orig_elements=True,
 )
 encoder.embed_documents(elements)
 ```
+
+Enrichment only happens for PDF and image files with `strategy="hi_res"` (the default) or
+`strategy="auto"`; `auto` is run as `hi_res` because enrichment needs `hi_res` layout crops. With
+`strategy="fast"` or `"ocr_only"`, and for other file types (DOCX, HTML, TXT, email, ...), the
+document is partitioned locally with `partition()` and no gateway request is made. The key and
+gateway settings are still validated on every call. When `chunking_strategy` (`"basic"` or
+`"by_title"`) is set, the final elements are chunked once, after enrichment, using the standard
+chunking options (`max_characters`, `new_after_n_chars`, `overlap`, `overlap_all`,
+`combine_text_under_n_chars`, `multipage_sections`, `include_orig_elements`, ...); enriched table
+text and `text_as_html` and image transcriptions are kept in the chunks and in `orig_elements`.
+Image extraction options (`extract_image_block_*`, `extract_images_in_pdf`) and `url` are
+controlled by the function and rejected.
 
 Both integrations default to `https://llmgateway.unitalk.ai/v1`. Set `base_url` if your
 gateway uses a different OpenAI-compatible API prefix. The key is forwarded as a bearer token;
 it is not used for local partitioning. Enrichment sends document image/table crops to the
 gateway and its configured model provider. It uses local `hi_res` parsing and its dependencies,
 and only affects detected image/table regions. Image crops are removed from the returned
-metadata unless `include_image_payload=True`. Apply chunking after enrichment. Gateway errors
-are raised rather than silently falling back. Embedding input sizes and batches must fit the
-configured gateway model's limits; the encoder does not truncate or split them automatically.
+metadata unless `include_image_payload=True`. Gateway errors are raised rather than silently
+falling back. Embedding input sizes and batches must fit the configured gateway model's limits;
+the encoder does not truncate or split them automatically.
 
 ### Installation Instructions for Local Development
 
