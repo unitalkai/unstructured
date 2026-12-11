@@ -24,7 +24,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/files-parser.unitalk.ai/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
 
-    client_max_body_size 21m;
+    client_max_body_size 201m;
     proxy_read_timeout 600s;
     proxy_send_timeout 600s;
 
