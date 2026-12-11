@@ -1,0 +1,7 @@
+ARG BASE_IMAGE=crunitalkunstructuredfc843a7d.azurecr.io/unstructured@sha256:9fdabcad80c32c45ef2171f0c51547b0f44eb0849a43d553887f08ca2c6029dd
+FROM ${BASE_IMAGE}
+
+COPY --chown=notebook-user:notebook-user scripts/unitalk-api.py /app/scripts/unitalk-api.py
+COPY --chown=notebook-user:notebook-user unstructured/partition/litellm.py /app/unstructured/partition/litellm.py
+
+CMD ["/app/.venv/bin/python", "/app/scripts/unitalk-api.py"]

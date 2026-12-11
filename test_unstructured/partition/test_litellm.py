@@ -98,6 +98,48 @@ def test_retains_crops_only_when_requested(monkeypatch):
     assert result[0].metadata.image_base64 == "abc"
 
 
+@pytest.mark.parametrize(
+    ("content", "category", "expected"),
+    [
+        ('```json\n{"text": "transcribed"}\n```', "Image", {"text": "transcribed"}),
+        (
+            '```\n{"table_html": "<table><tr><td>x</td></tr></table>"}\n```',
+            "Table",
+            {"table_html": "<table><tr><td>x</td></tr></table>"},
+        ),
+        (' \n```JSON\r\n{"text": ""}\r\n```\n', "Image", {"text": ""}),
+    ],
+)
+def test_extract_accepts_fenced_json(content, category, expected):
+    from unstructured.partition.litellm import _extract
+
+    client = Mock()
+    client.post.return_value = {
+        "choices": [{"finish_reason": "stop", "message": {"content": content}}]
+    }
+    assert _extract(client, "vision", category, "abc", "image/png") == expected
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        'text before\n```json\n{"text": "x"}\n```',
+        '```json\n{"text": "x"}\n```\ntext after',
+        '```javascript\n{"text": "x"}\n```',
+        '```json\n{"text": "x"}',
+    ],
+)
+def test_extract_rejects_ambiguous_or_incomplete_fenced_json(content):
+    from unstructured.partition.litellm import _extract
+
+    client = Mock()
+    client.post.return_value = {
+        "choices": [{"finish_reason": "stop", "message": {"content": content}}]
+    }
+    with pytest.raises(LiteLLMError):
+        _extract(client, "vision", "Image", "abc", "image/png")
+
+
 def test_missing_crop_is_an_error(monkeypatch):
     import unstructured.partition.litellm as module
 

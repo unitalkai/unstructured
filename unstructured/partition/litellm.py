@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from typing import IO, Any
 
 import nh3
@@ -162,6 +163,9 @@ def _extract(
         content = choice["message"]["content"]
         if not isinstance(content, str):
             raise ValueError
+        fenced = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", content.strip(), re.I | re.S)
+        if fenced:
+            content = fenced.group(1)
         result = json.loads(content)
         if not isinstance(result, dict):
             raise ValueError
