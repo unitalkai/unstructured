@@ -57,8 +57,8 @@ class Settings:
     """
 
     gateway: str = "https://llmgateway.unitalk.ai"
-    max_concurrent_jobs: int = 2
-    max_jobs_per_key: int = 1
+    max_concurrent_jobs: int = 15
+    max_jobs_per_key: int = 2
     queue_timeout: float = 30.0
     max_pending_requests: int = 32
     max_upload: int = 200 * MIB

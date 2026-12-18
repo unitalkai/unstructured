@@ -472,7 +472,7 @@ class TestResponsesAndLogging(ServerTestCase):
         body = await response.json()
         assert body["status"] == "ok"
         assert (body["in_flight"], body["queued"]) == (0, 0)
-        assert body["limits"]["max_concurrent_jobs"] == 2
+        assert body["limits"]["max_concurrent_jobs"] == 15
         self.validate.assert_not_awaited()
 
 
@@ -797,7 +797,7 @@ class TestSettings(unittest.TestCase):
     def test_values_are_fixed_in_code(self):
         settings = api.Settings()
         assert settings.gateway == "https://llmgateway.unitalk.ai"
-        assert (settings.max_concurrent_jobs, settings.max_jobs_per_key) == (2, 1)
+        assert (settings.max_concurrent_jobs, settings.max_jobs_per_key) == (15, 2)
         assert (settings.queue_timeout, settings.max_pending_requests) == (30.0, 32)
         assert settings.max_upload == 200 * 1024 * 1024
         assert (settings.key_cache_seconds, settings.key_cache_size) == (60.0, 1024)
@@ -819,7 +819,7 @@ class TestSettings(unittest.TestCase):
         }
         with patch.dict(os.environ, env):
             settings = api.Settings()
-        assert (settings.busy_status, settings.max_concurrent_jobs) == (503, 2)
+        assert (settings.busy_status, settings.max_concurrent_jobs) == (503, 15)
         assert settings.max_upload == 200 * 1024 * 1024
         assert settings.gateway == "https://llmgateway.unitalk.ai"
         assert not hasattr(api.Settings, "from_env")
