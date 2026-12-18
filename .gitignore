@@ -210,3 +210,6 @@ pcaps
 python-output
 
 .vs/
+
+# Azure deployment sessions
+.copilot-azure/

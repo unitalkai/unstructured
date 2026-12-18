@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": { "value": "files-parser-prod-b31a" },
+    "location": { "value": "francecentral" },
+    "sessionId": { "value": "b31ab9d9-ee0d-47fb-83e8-1f874600981b" },
+    "deployedBy": { "value": "Atouch" },
+    "createdAt": { "value": "2026-12-09T16:12:52Z" },
+    "configureTunnelAccess": { "value": false }
+  }
+}
